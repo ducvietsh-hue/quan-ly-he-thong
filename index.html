@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Quản Lý Hệ Thống - Cloud v2.1</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- FontAwesome Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- React & Babel -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Firebase SDKs 11.6.1 -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, getDoc, collection, onSnapshot, addDoc, updateDoc, deleteDoc, query } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        const firebaseConfig = {
+            apiKey: "AIzaSyBKW8zMraEX1-fImxmGuyzDiNZlKU9HLbo",
+            authDomain: "tiepdan-b4e9f.firebaseapp.com",
+            projectId: "tiepdan-b4e9f",
+            storageBucket: "tiepdan-b4e9f.firebasestorage.app",
+            messagingSenderId: "302377087767",
+            appId: "1:302377087767:web:a510faded9ca5b795cbd52",
+            measurementId: "G-2XVS91TVE5"
+        };
+
+        const appId = typeof window.__app_id !== 'undefined' ? window.__app_id : 'tiep-dan-app-v1';
+        
+        let db = null, auth = null, isConfigured = false;
+
+        try {
+            const app = initializeApp(firebaseConfig);
+            auth = getAuth(app);
+            db = getFirestore(app);
+            isConfigured = true;
+        } catch (e) {
+            console.error("Firebase Init Error:", e);
+        }
+
+        window.FB = { 
+            db, auth, appId, isConfigured, firebaseConfig,
+            doc, setDoc, getDoc, collection, onSnapshot, addDoc, updateDoc, deleteDoc, query, 
+            signInAnonymously, signInWithCustomToken, onAuthStateChanged 
+        };
+    </script>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans antialiased">
+    <div id="root"></div>
+
+    <script type="text/babel">
+        const { 
+            db, auth, appId, isConfigured, firebaseConfig, 
+            doc, setDoc, collection, onSnapshot, addDoc, updateDoc, deleteDoc, 
+            signInAnonymously, signInWithCustomToken, onAuthStateChanged 
+        } = window.FB;
+
+        const { useState, useEffect, useMemo, useCallback } = React;
+
+        const hasSpecialChar = (str) => /[!@#$%^&*(),.?":{}|<> ]/.test(str);
+
+        function App() {
+          const [currentUser, setCurrentUser] = useState(null);
+          const [fbUser, setFbUser] = useState(null);
+          const [rooms, setRooms] = useState([]);
+          const [staffList, setStaffList] = useState([]);
+          const [users, setUsers] = useState([]);
+          const [tickets, setTickets] = useState([]);
+          const [loading, setLoading] = useState(true);
+          const [showChangePwd, setShowChangePwd] = useState(false);
+          const [authError, setAuthError] = useState(null);
+          const [toast, setToast] = useState(null);
+
+          const notify = useCallback((msg, type = 'info') => {
+            setToast({ msg, type });
+            setTimeout(() => setToast(null), 3000);
+          }, []);
+
+          useEffect(() => {
+            if (!isConfigured) {
+                setAuthError("MISSING_CONFIG");
+                setLoading(false);
+                return;
+            }
+
+            const initAuth = async () => {
+                const token = typeof window.__initial_auth_token !== 'undefined' ? window.__initial_auth_token : null;
+                try {
+                    if (token) {
+                        try { await signInWithCustomToken(auth, token); } 
+                        catch (tErr) { await signInAnonymously(auth); }
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                } catch (e) {
+                    if (e.code === 'auth/configuration-not-found') setAuthError("ANONYMOUS_DISABLED");
+                    else setAuthError(e.message);
+                    setLoading(false);
+                }
+            };
+            
+            initAuth();
+            const unsub = onAuthStateChanged(auth, u => {
+                if (u) {
+                    setFbUser(u);
+                    setAuthError(null);
+                } else {
+                    setLoading(false);
+                }
+            });
+            return () => unsub();
+          }, []);
+
+          useEffect(() => {
+            if (!fbUser) return;
+            const path = ['artifacts', appId, 'public', 'data'];
+
+            const unsubUsers = onSnapshot(collection(db, ...path, 'accounts'), s => {
+                const list = s.docs.map(d => ({id: d.id, ...d.data()}));
+                if (list.length === 0) {
+                    setDoc(doc(db, ...path, 'accounts', 'admin'), {
+                        username:'admin', password:'123', role:'ADMIN', name:'Quản Trị', status:'ACTIVE'
+                    });
+                }
+                setUsers(list);
+                setLoading(false);
+            }, e => {
+                if (e.code === 'permission-denied') setAuthError("PERMISSION_DENIED");
+                setLoading(false);
+            });
+
+            const unsubRooms = onSnapshot(collection(db, ...path, 'rooms'), s => setRooms(s.docs.map(d => ({id: d.id, ...d.data()}))));
+            const unsubStaff = onSnapshot(collection(db, ...path, 'staff'), s => setStaffList(s.docs.map(d => ({id: d.id, ...d.data()}))));
+            const unsubTickets = onSnapshot(collection(db, ...path, 'tickets'), s => setTickets(s.docs.map(d => ({id: d.id, ...d.data()}))));
+
+            return () => { unsubRooms(); unsubStaff(); unsubUsers(); unsubTickets(); };
+          }, [fbUser]);
+
+          const cloudSet = async (coll, id, data) => {
+            try {
+              await setDoc(doc(db, 'artifacts', appId, 'public', 'data', coll, id), data);
+              notify("Lưu thành công", "success");
+            } catch (e) { notify("Lỗi: Kiểm tra Firestore Rules!", "error"); }
+          };
+
+          const cloudAdd = async (coll, data) => {
+            try {
+              await addDoc(collection(db, 'artifacts', appId, 'public', 'data', coll), data);
+              notify("Đã thêm thành công", "success");
+            } catch (e) { notify("Lỗi kết nối Cloud!", "error"); }
+          };
+
+          const cloudUpd = async (coll, id, data) => {
+            try {
+              await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', coll, id), data);
+              notify("Đã cập nhật", "success");
+            } catch (e) { notify("Lỗi cập nhật!", "error"); }
+          };
+
+          const cloudDel = async (coll, id) => {
+            try {
+              await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', coll, id));
+              notify("Đã xóa", "success");
+            } catch (e) { notify("Lỗi xóa dữ liệu!", "error"); }
+          };
+
+          if (authError === "ANONYMOUS_DISABLED") return <ErrorScreen type="ANONYMOUS" />;
+          if (authError === "PERMISSION_DENIED") return <ErrorScreen type="PERMISSION" />;
+
+          if (loading) return (
+            <div className="h-screen flex flex-col items-center justify-center bg-white">
+                <div className="w-8 h-8 border-4 border-blue-500 border-t-transparent rounded-full animate-spin"></div>
+                <p className="text-slate-400 font-bold text-[10px] uppercase tracking-[0.4em] mt-6 uppercase">Đang kết nối Cloud...</p>
+            </div>
+          );
+
+          if (!currentUser) return <LoginScreen onLogin={setCurrentUser} users={users} loading={users.length === 0} />;
+
+          return (
+            <div className="min-h-screen pb-10 relative">
+              {toast && (
+                <div className={`fixed top-5 right-5 z-[100] p-4 rounded-xl shadow-lg flex items-center gap-3 animate-slide-in-right ${toast.type === 'error' ? 'bg-rose-500 text-white' : 'bg-emerald-500 text-white'}`}>
+                  <i className={`fas ${toast.type === 'error' ? 'fa-circle-exclamation' : 'fa-circle-check'}`}></i>
+                  <span className="text-xs font-bold">{toast.msg}</span>
+                </div>
+              )}
+              
+              <header className="bg-white/90 backdrop-blur-sm shadow-sm border-b sticky top-0 z-40">
+                <div className="max-w-6xl mx-auto px-6 h-14 flex items-center justify-between">
+                  <div className="flex items-center gap-3">
+                    <div className="bg-blue-600 p-2 rounded-lg text-white shadow-md">
+                      <i className="fas fa-shield-halved text-sm"></i>
+                    </div>
+                    <h1 className="text-base font-bold tracking-tight text-slate-800 uppercase">QUẢN LÝ HỆ THỐNG</h1>
+                  </div>
+                  <div className="flex items-center gap-4">
+                    <div className="text-right border-r pr-4 hidden sm:block">
+                      <div className="text-sm font-bold text-slate-700">{currentUser.name}</div>
+                      <div className="text-[10px] text-slate-400 font-bold uppercase tracking-wider">{currentUser.role === 'ADMIN' ? 'Quản trị' : 'Cán bộ Thuế'}</div>
+                    </div>
+                    <div className="flex gap-1">
+                      <button onClick={() => setShowChangePwd(true)} className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition"><i className="fas fa-key text-sm"></i></button>
+                      <button onClick={() => setCurrentUser(null)} className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"><i className="fas fa-sign-out-alt text-sm"></i></button>
+                    </div>
+                  </div>
+                </div>
+              </header>
+
+              <main className="max-w-6xl mx-auto p-6">
+                {currentUser.role === 'ADMIN' && <AdminView rooms={rooms} staffList={staffList} users={users} tickets={tickets} cloudOps={{cloudSet, cloudAdd, cloudUpd, cloudDel}} />}
+                {currentUser.role === 'RECEPTIONIST' && <ReceptionistView rooms={rooms} staffList={staffList} tickets={tickets} cloudOps={{cloudAdd, cloudUpd}} />}
+                {currentUser.role === 'STAFF' && <StaffView staffId={currentUser.staffId} rooms={rooms} staffList={staffList} tickets={tickets} cloudOps={{cloudUpd}} />}
+              </main>
+
+              {showChangePwd && <ChangePasswordModal currentUser={currentUser} onClose={() => setShowChangePwd(false)} cloudUpd={cloudUpd} />}
+            </div>
+          );
+        }
+
+        // --- GIAO DIỆN ADMIN ---
+        function AdminView({ rooms, staffList, users, tickets, cloudOps }) {
+          const [newRoom, setNewRoom] = useState('');
+          const [editRid, setEditRid] = useState(null);
+          
+          const [newS, setNewS] = useState({ name: '', rid: '', type: 'STAFF' });
+          const [editingStaffId, setEditingStaffId] = useState('');
+
+          const [acc, setAcc] = useState({ user: '', pass: '', role: 'RECEPTIONIST', name: '', rid: '', sid: '', status: 'ACTIVE' });
+          const { cloudSet, cloudAdd, cloudUpd, cloudDel } = cloudOps;
+
+          const handleRoomSubmit = (e) => {
+            e.preventDefault();
+            if (editRid) cloudUpd('rooms', editRid, {name: newRoom});
+            else cloudAdd('rooms', {name: newRoom});
+            setNewRoom(''); setEditRid(null);
+          };
+
+          const handleStaffSubmit = (e) => {
+            e.preventDefault();
+            if (editingStaffId) {
+                cloudUpd('staff', editingStaffId, {name: newS.name, roomId: newS.rid, type: newS.type});
+                setEditingStaffId('');
+            } else {
+                cloudAdd('staff', {name: newS.name, roomId: newS.rid, type: newS.type});
+            }
+            setNewS({name: '', rid: '', type: 'STAFF'});
+          };
+
+          const handleSelectStaffToEdit = (id) => {
+            setEditingStaffId(id);
+            if(id) {
+              const s = staffList.find(x => x.id === id);
+              setNewS({ name: s.name, rid: s.roomId, type: s.type || 'STAFF' });
+            } else {
+              setNewS({ name: '', rid: '', type: 'STAFF' });
+            }
+          };
+
+          // Lọc danh sách cán bộ dựa trên vai trò tài khoản đang chọn cấp
+          const filteredStaffForAccount = useMemo(() => {
+              if (acc.role === 'ADMIN') return [];
+              return staffList.filter(s => s.type === acc.role);
+          }, [staffList, acc.role]);
+
+          return (
+            <div className="space-y-6">
+              <div className="grid md:grid-cols-2 gap-6">
+                <section className="bg-white p-5 rounded-xl shadow-sm border border-slate-200">
+                  <h3 className="text-xs font-bold text-blue-600 uppercase tracking-wider mb-4 border-b pb-2 flex items-center gap-2"><i className="fas fa-folder-tree"></i> PHÒNG BAN</h3>
+                  <form onSubmit={handleRoomSubmit} className="flex gap-2 mb-4">
+                    <input type="text" value={newRoom} onChange={e=>setNewRoom(e.target.value)} required placeholder="Tên phòng..." className="flex-1 border border-slate-200 p-2.5 rounded-lg text-sm bg-slate-50 outline-none" />
+                    <button type="submit" className="bg-blue-600 text-white px-5 py-2.5 rounded-lg text-xs font-bold shadow hover:bg-blue-700">
+                        {editRid ? 'LƯU' : 'THÊM'}
+                    </button>
+                    {editRid && <button type="button" onClick={()=>{setEditRid(null); setNewRoom('');}} className="p-2.5 text-slate-400 hover:text-rose-500"><i className="fas fa-times"></i></button>}
+                  </form>
+                  <div className="flex flex-wrap gap-2">
+                    {rooms.map(r => (
+                      <div key={r.id} className="bg-slate-50 border border-slate-200 px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 flex items-center gap-3 group">
+                        {r.name}
+                        <div className="hidden group-hover:flex gap-2 border-l pl-2 ml-1">
+                            <button onClick={()=> {setEditRid(r.id); setNewRoom(r.name);}} className="text-blue-500"><i className="fas fa-edit"></i></button>
+                            <button onClick={()=>cloudDel('rooms', r.id)} className="text-rose-400 hover:text-rose-600 transition"><i className="fas fa-trash-can"></i></button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+
+                <section className="bg-white p-5 rounded-xl shadow-sm border border-slate-200">
+                  <h3 className="text-xs font-bold text-emerald-600 uppercase tracking-wider mb-4 border-b pb-2 flex items-center gap-2"><i className="fas fa-user-gear"></i> QUẢN LÝ CÁN BỘ</h3>
+                  
+                  <div className="mb-4">
+                    <label className="text-[10px] font-bold text-slate-400 uppercase ml-1 block mb-1">Chọn cán bộ (Sửa/Xóa)</label>
+                    <select value={editingStaffId} onChange={e => handleSelectStaffToEdit(e.target.value)} className="w-full border border-slate-200 p-2 rounded-lg text-xs font-bold bg-slate-50 outline-none">
+                        <option value="">-- THÊM MỚI --</option>
+                        {staffList.map(s => <option key={s.id} value={s.id}>{s.name} ({s.type === 'RECEPTIONIST' ? 'Tiếp nhận' : 'Xử lý'})</option>)}
+                    </select>
+                  </div>
+
+                  <form onSubmit={handleStaffSubmit} className="space-y-3">
+                    <div className="grid grid-cols-2 gap-2">
+                        <input type="text" value={newS.name} onChange={e=>setNewS({...newS, name:e.target.value})} required placeholder="Họ tên cán bộ" className="border border-slate-200 p-2.5 rounded-lg text-sm bg-slate-50 outline-none" />
+                        <select value={newS.rid} onChange={e=>setNewS({...newS, rid:e.target.value})} required className="border border-slate-200 p-2.5 rounded-lg text-sm bg-slate-50">
+                          <option value="">Chọn phòng</option>
+                          {rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+                        </select>
+                    </div>
+                    <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase ml-1 block mb-1">Phân loại cán bộ *</label>
+                        <select value={newS.type} onChange={e=>setNewS({...newS, type:e.target.value})} required className="w-full border border-slate-200 p-2.5 rounded-lg text-sm bg-slate-50 font-bold outline-none">
+                          <option value="RECEPTIONIST">Cán bộ Thuế (Tiếp nhận)</option>
+                          <option value="STAFF">Cán bộ Thuế (Xử lý)</option>
+                        </select>
+                    </div>
+                    <div className="flex gap-2 pt-1">
+                        <button type="submit" className={`flex-1 py-2.5 rounded-lg text-xs font-bold shadow transition text-white ${editingStaffId ? 'bg-amber-600 hover:bg-amber-700' : 'bg-emerald-600 hover:bg-emerald-700'}`}>
+                            {editingStaffId ? 'CẬP NHẬT' : 'XÁC NHẬN THÊM'}
+                        </button>
+                        {editingStaffId && (
+                            <button type="button" onClick={() => { if(confirm('Xóa cán bộ này?')) cloudDel('staff', editingStaffId); handleSelectStaffToEdit(''); }} className="bg-rose-500 text-white px-4 py-2.5 rounded-lg">
+                                <i className="fas fa-trash-can"></i>
+                            </button>
+                        )}
+                    </div>
+                  </form>
+                </section>
+              </div>
+
+              <section className="bg-white p-5 rounded-xl shadow-sm border border-slate-200">
+                <h3 className="text-xs font-bold text-indigo-600 uppercase tracking-wider mb-6 border-b pb-2 flex items-center gap-2"><i className="fas fa-id-badge"></i> CẤP TÀI KHOẢN HỆ THỐNG</h3>
+                <form onSubmit={e => {
+                    e.preventDefault();
+                    if (acc.user.length < 5) return alert("Username tối thiểu 5 ký tự!");
+                    if (!hasSpecialChar(acc.pass)) return alert("Mật khẩu phải chứa ký tự đặc biệt!");
+                    if (acc.role !== 'ADMIN' && !acc.sid) return alert("Vui lòng chọn Cán bộ quản lý!");
+                    cloudSet('accounts', acc.user, {username: acc.user, password: acc.pass, role: acc.role, name: acc.name, staffId: acc.sid, status: acc.status});
+                    setAcc({user:'', pass:'', role:'RECEPTIONIST', name:'', rid:'', sid:'', status:'ACTIVE'});
+                }} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] font-bold text-slate-400 uppercase ml-1">Tài khoản</label>
+                    <input type="text" value={acc.user} onChange={e=>setAcc({...acc, user:e.target.value})} placeholder="Username" required className="border border-slate-200 p-2.5 rounded-lg text-sm bg-slate-50 outline-none" />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] font-bold text-slate-400 uppercase ml-1">Mật khẩu</label>
+                    <input type="password" value={acc.pass} onChange={e=>setAcc({...acc, pass:e.target.value})} placeholder="Password" required className="border border-slate-200 p-2.5 rounded-lg text-sm bg-slate-50 outline-none" />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label className="text-[10px] font-bold text-slate-400 uppercase ml-1">Vai trò cấp *</label>
+                    <select value={acc.role} onChange={e=>setAcc({...acc, role:e.target.value, rid: '', sid: '', name: e.target.value === 'ADMIN' ? 'Quản Trị' : ''})} className="border border-slate-200 p-2.5 rounded-lg text-sm bg-slate-50 font-bold outline-none border-l-4 border-l-indigo-400">
+                      <option value="RECEPTIONIST">CÁN BỘ THUẾ (TIẾP NHẬN)</option>
+                      <option value="STAFF">CÁN BỘ THUẾ (XỬ LÝ)</option>
+                      <option value="ADMIN">ADMIN (QUẢN TRỊ)</option>
+                    </select>
+                  </div>
+
+                  {acc.role !== 'ADMIN' ? (
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10px] font-bold text-blue-600 uppercase ml-1">Cán bộ Thuế phù hợp (Đã lọc)</label>
+                      <select value={acc.sid} onChange={e=>{
+                          const s = staffList.find(x => x.id === e.target.value);
+                          setAcc({...acc, sid: e.target.value, name: s ? s.name : ''});
+                      }} required className="border-2 border-indigo-100 p-2.5 rounded-lg text-sm bg-indigo-50 font-bold outline-none focus:border-indigo-500">
+                        <option value="">-- Chọn cán bộ {acc.role === 'RECEPTIONIST' ? 'Tiếp nhận' : 'Xử lý'} --</option>
+                        {filteredStaffForAccount.map(s => <option key={s.id} value={s.id}>{s.name} ({rooms.find(r=>r.id===s.roomId)?.name})</option>)}
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1">
+                      <label className="text-[10px] font-bold text-slate-400 uppercase ml-1">Tên hiển thị</label>
+                      <input type="text" value={acc.name} onChange={e=>setAcc({...acc, name:e.target.value})} placeholder="Tên Admin" required className="border border-slate-200 p-2.5 rounded-lg text-sm bg-slate-50 outline-none" />
+                    </div>
+                  )}
+
+                  <div className="lg:col-span-4 flex justify-end">
+                    <button type="submit" className="bg-indigo-600 text-white px-10 py-3 rounded-lg font-bold text-xs uppercase tracking-widest shadow hover:bg-indigo-700 transition active:scale-95">XÁC NHẬN CẤP TÀI KHOẢN</button>
+                  </div>
+                </form>
+
+                <div className="overflow-x-auto rounded-lg border border-slate-100">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-50 text-slate-400 uppercase font-bold tracking-tighter">
+                      <tr><th className="p-3">Tài khoản</th><th className="p-3">Vai trò</th><th className="p-3">Họ Tên</th><th className="p-3 text-center">Trạng thái</th><th className="p-3"></th></tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {users.map(u => (
+                        <tr key={u.id} className="hover:bg-slate-50">
+                          <td className="p-3 font-bold text-slate-700">{u.username}</td>
+                          <td className="p-3"><span className="px-2 py-0.5 bg-slate-100 text-slate-500 rounded text-[9px] font-bold uppercase">{u.role === 'ADMIN' ? 'ADMIN' : u.role === 'RECEPTIONIST' ? 'TIẾP NHẬN' : 'XỬ LÝ'}</span></td>
+                          <td className="p-3 font-semibold text-slate-600">{u.name}</td>
+                          <td className="p-3 text-center"><span className="text-emerald-600 font-bold">{u.status}</span></td>
+                          <td className="p-3 text-right"><button onClick={()=>cloudDel('accounts', u.id)} className="text-slate-300 hover:text-rose-500 transition"><i className="fas fa-trash-can"></i></button></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </div>
+          );
+        }
+
+        // --- GIAO DIỆN CÁN BỘ TIẾP NHẬN (PHIÊN BẢN CHUẨN ĐẦU) ---
+        function ReceptionistView({ rooms, staffList, tickets, cloudOps }) {
+          const [f, setF] = useState({ cccd:'', name:'', dob:'', gender: 'Nam', purpose:'', rid:'', sid:'' });
+          const { cloudAdd, cloudUpd } = cloudOps;
+
+          return (
+            <div className="grid lg:grid-cols-5 gap-6">
+              <div className="lg:col-span-2 bg-white p-6 rounded-2xl shadow-sm border border-slate-200 border-t-4 border-t-blue-500">
+                <h2 className="text-sm font-bold text-slate-800 uppercase tracking-tight mb-6 flex items-center gap-2 border-b pb-2"><i className="fas fa-file-circle-plus text-blue-500"></i> TIẾP NHẬN HỒ SƠ</h2>
+                <form onSubmit={e => { e.preventDefault(); cloudAdd('tickets', {...f, status:'PENDING', isReminded: false, createdAt: new Date().toISOString()}); setF({cccd:'', name:'', dob:'', gender: 'Nam', purpose:'', rid:'', sid:''}); }} className="space-y-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase mb-1 block">Số CCCD *</label>
+                        <input type="text" value={f.cccd} onChange={e=>setF({...f, cccd:e.target.value})} placeholder="Nhập số..." required className="w-full border border-slate-200 p-3 rounded-xl bg-slate-50 text-sm font-bold" />
+                    </div>
+                    <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase mb-1 block">Họ và Tên *</label>
+                        <input type="text" value={f.name} onChange={e=>setF({...f, name:e.target.value})} placeholder="Nhập tên..." required className="w-full border border-slate-200 p-3 rounded-xl bg-slate-50 text-sm font-bold" />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase mb-1 block">Ngày sinh</label>
+                        <input type="text" value={f.dob} onChange={e=>setF({...f, dob:e.target.value})} placeholder="dd/mm/yyyy" className="w-full border border-slate-200 p-3 rounded-xl bg-slate-50 text-sm font-bold" />
+                    </div>
+                    <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase mb-1 block">Giới tính</label>
+                        <select value={f.gender} onChange={e=>setF({...f, gender:e.target.value})} className="w-full border border-slate-200 p-3 rounded-xl bg-slate-50 text-sm font-bold">
+                            <option value="Nam">Nam</option>
+                            <option value="Nữ">Nữ</option>
+                        </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-400 uppercase mb-1 block">Nội dung yêu cầu</label>
+                    <textarea rows="2" value={f.purpose} onChange={e=>setF({...f, purpose:e.target.value})} placeholder="Ghi chú lý do..." className="w-full border border-slate-200 p-3 rounded-xl bg-slate-50 text-sm font-bold"></textarea>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+                    <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase mb-1 block">Phòng ban *</label>
+                        <select value={f.rid} onChange={e=>setF({...f, rid:e.target.value, sid:''})} required className="w-full border border-slate-200 p-3 rounded-xl text-xs font-bold bg-slate-50">
+                            <option value="">-- Chọn phòng --</option>
+                            {rooms.map(r => <option key={r.id} value={r.id}>{r.name}</option>)}
+                        </select>
+                    </div>
+                    <div>
+                        <label className="text-[10px] font-bold text-slate-400 uppercase mb-1 block">Cán bộ xử lý *</label>
+                        <select value={f.sid} onChange={e=>setF({...f, sid:e.target.value})} required disabled={!f.rid} className="w-full border border-slate-200 p-3 rounded-xl text-xs font-bold bg-slate-50 disabled:opacity-50">
+                            <option value="">-- Chọn cán bộ --</option>
+                            {staffList.filter(s=>s.roomId===f.rid && s.type === 'STAFF').map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+                        </select>
+                    </div>
+                  </div>
+                  <button type="submit" className="w-full bg-blue-600 text-white py-4 rounded-xl font-bold uppercase tracking-widest shadow hover:bg-blue-700 transition active:scale-95 flex items-center justify-center gap-2">
+                    <i className="fas fa-paper-plane"></i> CHUYỂN HỒ SƠ XỬ LÝ
+                  </button>
+                </form>
+              </div>
+              <div className="lg:col-span-3 bg-white p-6 rounded-2xl shadow-sm border border-slate-200 overflow-hidden">
+                <h2 className="text-sm font-bold text-slate-800 tracking-tight uppercase border-b pb-4 mb-4 flex items-center justify-between">
+                  <span className="flex items-center gap-2"><i className="fas fa-list-check text-emerald-500"></i> THEO DÕI TIẾN ĐỘ</span>
+                  <span className="text-[10px] bg-slate-100 px-2 py-0.5 rounded text-slate-500 uppercase">{tickets.length} HỒ SƠ</span>
+                </h2>
+                <div className="space-y-3 max-h-[500px] overflow-y-auto pr-1 custom-scrollbar">
+                  {tickets.slice().reverse().map(t => (
+                    <div key={t.id} className={`p-4 rounded-xl border flex justify-between items-center group transition ${t.isReminded && t.status==='PENDING' ? 'bg-rose-50 border-rose-100' : 'bg-slate-50 border-slate-100 hover:border-blue-100'}`}>
+                      <div>
+                        <div className="font-bold text-sm text-slate-700 flex items-center gap-2 uppercase tracking-tight">
+                            {t.name}
+                            {t.isReminded && <i className="fas fa-bell text-rose-500 animate-bounce text-[10px]"></i>}
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-semibold uppercase mt-1">Cán bộ: {staffList.find(s=>s.id===t.sid)?.name || 'N/A'}</div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        {t.status === 'PENDING' && (
+                            <button onClick={() => cloudUpd('tickets', t.id, {isReminded: true})} className={`text-[9px] font-bold px-3 py-1 rounded-lg transition ${t.isReminded ? 'bg-rose-500 text-white' : 'bg-slate-200 text-slate-600'}`}>
+                                {t.isReminded ? 'ĐÃ NHẮC' : 'NHẮC NHỞ'}
+                            </button>
+                        )}
+                        <div className={`text-[10px] font-bold px-3 py-1 rounded-full ${t.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-600' : 'bg-amber-100 text-amber-600'}`}>
+                            {t.status === 'COMPLETED' ? 'ĐÃ XONG' : 'ĐANG CHỜ'}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        // --- GIAO DIỆN CÁN BỘ XỬ LÝ ---
+        function StaffView({ staffId, tickets, cloudOps }) {
+          const { cloudUpd } = cloudOps;
+          const myT = tickets.filter(t => t.sid === staffId);
+          const pending = myT.filter(t=>t.status==='PENDING');
+
+          return (
+            <div className="max-w-4xl mx-auto space-y-6">
+              <div className="bg-white p-6 rounded-2xl shadow-sm border border-l-8 border-l-indigo-600 flex justify-between items-center">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-800 uppercase tracking-tight">HỒ SƠ CẦN XỬ LÝ</h2>
+                  <p className="text-[10px] text-slate-400 font-bold mt-1 tracking-wider uppercase">Thông tin đồng bộ trực tuyến</p>
+                </div>
+                <div className="text-right">
+                  <div className="text-3xl font-black text-indigo-600 leading-none">{pending.length}</div>
+                  <div className="text-[10px] text-slate-400 font-bold uppercase mt-1 tracking-tighter">ĐANG CHỜ</div>
+                </div>
+              </div>
+              <div className="grid gap-4">
+                {pending.map(t => (
+                  <div key={t.id} className={`bg-white p-5 rounded-2xl border shadow-sm flex flex-col gap-4 hover:shadow transition-all ${t.isReminded ? 'border-rose-300 ring-4 ring-rose-50' : 'border-slate-200'}`}>
+                    <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                        <div className="flex-1">
+                            <div className="font-bold text-base text-slate-800 flex items-center gap-2 uppercase tracking-tight">
+                                {t.name}
+                                {t.isReminded && <span className="text-[9px] bg-rose-500 text-white px-2 py-0.5 rounded-full animate-pulse uppercase tracking-widest">Ưu tiên</span>}
+                            </div>
+                            <div className="text-sm text-slate-500 mt-1 font-medium italic">{t.purpose}</div>
+                            <div className="text-[10px] text-slate-300 font-bold mt-2 uppercase flex items-center gap-1.5"><i className="far fa-clock"></i> Gửi đến lúc: {new Date(t.createdAt).toLocaleTimeString('vi-VN')}</div>
+                        </div>
+                        <button onClick={() => cloudUpd('tickets', t.id, {status: 'COMPLETED', isReminded: false, completedAt: new Date().toISOString()})} className="bg-indigo-600 text-white px-8 py-3 rounded-xl font-bold text-xs uppercase shadow-md hover:bg-indigo-700 transition active:scale-95 whitespace-nowrap">HOÀN TẤT XỬ LÝ</button>
+                    </div>
+                    
+                    {t.isReminded && (
+                        <div className="bg-rose-50 border border-rose-100 p-3 rounded-xl flex items-center gap-3 animate-fade-in">
+                            <i className="fas fa-triangle-exclamation text-rose-500 text-sm"></i>
+                            <p className="text-xs font-bold text-rose-700 uppercase">Cán bộ Thuế (Tiếp nhận) đang nhắc nhở xử lý hồ sơ này!</p>
+                        </div>
+                    )}
+                  </div>
+                ))}
+                {pending.length === 0 && <div className="text-center py-32 text-slate-300 italic text-sm bg-slate-50/50 rounded-2xl border-2 border-dashed border-slate-100 uppercase tracking-widest font-bold">Hiện tại chưa có hồ sơ mới dành cho bạn</div>}
+              </div>
+            </div>
+          );
+        }
+
+        // --- MÀN HÌNH ĐĂNG NHẬP (TRUYỀN THỐNG) ---
+        function LoginScreen({ onLogin, users, loading }) {
+          const [u, setU] = useState('');
+          const [p, setP] = useState('');
+          const [err, setErr] = useState('');
+          const [help, setHelp] = useState(false);
+
+          const handleL = (e) => {
+            e.preventDefault();
+            const found = users.find(x => x.username === u && x.password === p);
+            if (found) {
+              if (found.status === 'SUSPENDED') setErr('Tài khoản đã bị khóa!');
+              else onLogin(found);
+            } else setErr('Thông tin đăng nhập không chính xác!');
+          };
+
+          return (
+            <div className="min-h-screen bg-gray-100 flex items-center justify-center p-4 selection:bg-blue-100">
+              <div className="max-w-md w-full bg-white rounded-3xl shadow-2xl p-8 border border-gray-100 animate-fade-in relative overflow-hidden">
+                <div className="flex justify-center mb-6">
+                  <div className="bg-blue-50 p-4 rounded-full text-blue-600 w-16 h-16 flex items-center justify-center shadow-inner border border-blue-100 shadow-blue-100">
+                    <i className="fas fa-user-lock text-2xl"></i>
+                  </div>
+                </div>
+                <h2 className="text-2xl font-bold text-center text-gray-800 mb-2 tracking-tight uppercase">Đăng Nhập Hệ Thống</h2>
+                <p className="text-xs text-center text-gray-400 mb-8 font-bold uppercase tracking-widest">Cổng dữ liệu trực tuyến {loading && <i className="fas fa-spinner fa-spin ml-1"></i>}</p>
+                
+                {err && <div className="mb-6 p-4 bg-red-50 border border-red-200 text-red-600 text-[11px] font-bold rounded-lg text-center animate-shake uppercase tracking-tighter">{err}</div>}
+                
+                {help ? (
+                  <div className="p-5 bg-yellow-50 border border-yellow-200 rounded-2xl text-center space-y-4 animate-fade-in">
+                    <i className="fas fa-info-circle text-yellow-600 text-3xl mb-1 block"></i>
+                    <p className="text-[11px] font-bold leading-relaxed text-yellow-800 uppercase">Bạn không thể tự đặt lại mật khẩu. Vui lòng liên hệ Admin để được hỗ trợ.</p>
+                    <button onClick={()=>setHelp(false)} className="w-full py-3 bg-white border border-gray-200 text-gray-500 rounded-xl font-bold text-[10px] uppercase shadow-sm">Quay lại</button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleL} className="space-y-4">
+                    <div>
+                      <label className="text-[10px] font-bold text-gray-400 uppercase ml-1 block mb-1">Tên đăng nhập</label>
+                      <input type="text" value={u} onChange={e=>setU(e.target.value)} required className="w-full border border-gray-200 rounded-xl p-4 focus:ring-4 focus:ring-blue-50 outline-none bg-gray-50 font-bold text-sm transition-all focus:bg-white" placeholder="Nhập username" />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-gray-400 uppercase ml-1 block mb-1">Mật khẩu</label>
+                      <input type="password" value={p} onChange={e=>setP(e.target.value)} required className="w-full border border-gray-200 rounded-xl p-4 focus:ring-4 focus:ring-blue-50 outline-none bg-gray-50 font-bold text-sm transition-all focus:bg-white" placeholder="••••••••" />
+                    </div>
+                    <div className="flex justify-end"><button type="button" onClick={()=>setHelp(true)} className="text-[10px] text-blue-600 font-bold uppercase hover:underline transition">Quên mật khẩu?</button></div>
+                    <button type="submit" disabled={loading} className="w-full py-4 bg-blue-600 text-white font-bold rounded-xl shadow-lg shadow-blue-100 uppercase text-xs tracking-widest active:scale-95 transition hover:bg-blue-700 disabled:opacity-50">
+                      {loading ? 'Đang kết nối Cloud...' : 'Đăng nhập hệ thống'}
+                    </button>
+                  </form>
+                )}
+                <div className="mt-10 text-center text-[9px] text-gray-300 font-bold uppercase tracking-[0.4em] border-t border-gray-50 pt-4">Cloud Secure v2.1</div>
+              </div>
+            </div>
+          );
+        }
+
+        // --- ERROR SCREEN ---
+        function ErrorScreen({ type }) {
+          return (
+            <div className={`min-h-screen flex items-center justify-center p-6 ${type === 'PERMISSION' ? 'bg-rose-50' : 'bg-amber-50'}`}>
+              <div className="max-w-md w-full bg-white p-8 rounded-[2rem] shadow-xl text-center border border-slate-100">
+                <i className={`fas ${type === 'PERMISSION' ? 'fa-triangle-exclamation text-rose-500' : 'fa-lock-open text-amber-500'} text-5xl mb-6`}></i>
+                <h2 className="text-lg font-bold uppercase mb-3 text-slate-800">{type === 'PERMISSION' ? 'Lỗi Quyền Truy Cập' : 'Chưa Bật Anonymous'}</h2>
+                <p className="text-xs text-slate-500 mb-8 leading-relaxed font-bold">
+                  Vui lòng kiểm tra cấu hình Rules của Firestore hoặc bật Anonymous Sign-in trong Firebase Console.
+                </p>
+                <button onClick={()=>window.location.reload()} className="w-full bg-slate-900 text-white py-4 rounded-xl font-bold uppercase text-[11px] shadow-lg tracking-widest">TẢI LẠI TRANG</button>
+              </div>
+            </div>
+          );
+        }
+
+        function ChangePasswordModal({ currentUser, cloudUpd, onClose }) {
+          const [oldP, setOldP] = useState('');
+          const [newP, setNewP] = useState('');
+          const handleSubmit = (e) => {
+            e.preventDefault();
+            if(oldP !== currentUser.password) return alert("Mật khẩu cũ không đúng!");
+            if(!hasSpecialChar(newP)) return alert("Mật khẩu mới cần ít nhất 1 ký tự đặc biệt!");
+            cloudUpd('accounts', currentUser.id, { password: newP });
+            onClose();
+          };
+          return (
+            <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+              <div className="bg-white p-8 rounded-3xl w-full max-w-sm shadow-2xl animate-scale-up text-center border border-slate-100">
+                <h3 className="text-sm font-bold mb-6 uppercase tracking-wider text-slate-700">Đổi mật khẩu</h3>
+                <form onSubmit={handleSubmit} className="space-y-4">
+                  <input type="password" value={oldP} onChange={e=>setOldP(e.target.value)} required placeholder="Mật khẩu hiện tại" className="w-full border border-slate-200 p-3 rounded-xl bg-slate-50 outline-none text-sm font-bold" />
+                  <input type="password" value={newP} onChange={e=>setNewP(e.target.value)} required placeholder="Mật khẩu mới" className="w-full border border-slate-200 p-3 rounded-xl bg-slate-50 outline-none text-sm font-bold" />
+                  <div className="flex gap-3 pt-4">
+                    <button type="button" onClick={onClose} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold text-slate-500 text-[10px] uppercase">Hủy</button>
+                    <button type="submit" className="flex-1 bg-blue-600 text-white py-3 rounded-xl font-bold text-[10px] uppercase shadow-lg">Lưu lại</button>
+                  </div>
+                </form>
+              </div>
+            </div>
+          );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+    <style>
+        .custom-scrollbar::-webkit-scrollbar { width: 3px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: transparent; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        @keyframes fade-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        .animate-fade-in { animation: fade-in 0.5s ease-out; }
+        @keyframes scale-up { from { opacity: 0; transform: scale(0.95); } to { opacity: 1; transform: scale(1); } }
+        .animate-scale-up { animation: scale-up 0.3s ease-out; }
+        @keyframes slide-in-right { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0); opacity: 1; } }
+        .animate-slide-in-right { animation: slide-in-right 0.3s ease-out; }
+        @keyframes shake { 0%, 100% { transform: translateX(0); } 20%, 60% { transform: translateX(-4px); } 40%, 80% { transform: translateX(4px); } }
+        .animate-shake { animation: shake 0.4s ease-in-out; }
+    </style>
+</body>
+</html>
